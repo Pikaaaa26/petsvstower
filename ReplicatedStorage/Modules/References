@@ -1,0 +1,330 @@
+
+-- 🐔 Team-Aware Chicken AI (Cleaned + DamageService Integrated)
+-- Requires: DamageService module (in ReplicatedStorage or elsewhere)
+-- Handles: Idle → Chase → Attack → Death transitions
+
+local chicken = script.Parent
+local humanoid = chicken:WaitForChild("Humanoid")
+local body = chicken:WaitForChild("HumanoidRootPart")
+local head = chicken:WaitForChild("Head")
+local aura = body:WaitForChild("PointLight")
+local stateLabel = head:WaitForChild("BillboardGui"):WaitForChild("TextLabel")
+local myTeam = chicken:WaitForChild("Team").Value
+
+local PathfindingService = game:GetService("PathfindingService")
+local Players = game:GetService("Players")
+
+local DamageService = require(game.ServerScriptService.Modules.DamageService)
+
+local CONFIG = {
+	MAX_HEALTH = 50,
+	WALK_SPEED = 10,
+	CHASE_SPEED = 25,
+	DAMAGE = 50,
+	IDLE_RADIUS = 25,
+	CHASE_RADIUS = 45,
+	ATTACK_RANGE = 5,
+	IDLE_WANDER_INTERVAL = 5,
+	ATTACK_COOLDOWN = 1.2,
+	TARGET_CHECK_INTERVAL = 0.5,
+	PATH_UPDATE_INTERVAL = 1.5,
+	IDLE_BOB_SPEED = 1.5,
+	IDLE_BOB_HEIGHT = 0.3,
+}
+
+local STATE_ICONS = {
+	Idle = "👣",
+	Chase = "💢",
+	Attack = "🗡️",
+	Dead = "☠️"
+}
+
+local currentState = "Idle"
+local currentTarget = nil
+local isAlive = true
+local spawnPosition = body.Position
+local lastAttackTime, lastWanderTime, lastTargetCheck, lastPathUpdate = 0, 0, 0, 0
+local wanderTarget, isWandering, isChasing = nil, false, false
+local idleAnimationRunning = false
+
+-- Head weld detection
+local headWeld, originalHeadC0
+for _, child in ipairs(body:GetChildren()) do
+	if child:IsA("Weld") and child.Part1 == head then
+		headWeld = child
+		originalHeadC0 = headWeld.C0
+		break
+	end
+end
+
+-- Utility
+local function getDistance(a, b)
+	return (a - b).Magnitude
+end
+
+local function setState(newState)
+	if not isAlive then return end
+	currentState = newState
+	stateLabel.Text = STATE_ICONS[newState] or "?"
+	if newState == "Chase" or newState == "Attack" then
+		aura.Brightness = 3
+		humanoid.WalkSpeed = CONFIG.CHASE_SPEED
+	else
+		aura.Brightness = 0
+		humanoid.WalkSpeed = CONFIG.WALK_SPEED
+	end
+end
+
+local function isEnemy(model)
+	if not model then return false end
+	local targetTeam = model:FindFirstChild("Team")
+	if targetTeam and targetTeam:IsA("StringValue") then
+		return targetTeam.Value ~= myTeam
+	end
+	if Players:GetPlayerFromCharacter(model) then
+		return true
+	end
+	return false
+end
+
+local function isValidTarget(model)
+	if not model or model == chicken or not model.Parent then return false end
+	if not isEnemy(model) then return false end
+	local h = model:FindFirstChildOfClass("Humanoid")
+	if not h or h.Health <= 0 then return false end
+	return model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Torso") or model:FindFirstChild("Base")
+end
+
+local function findNearestTarget()
+	local nearestTarget, nearestDistance = nil, CONFIG.CHASE_RADIUS
+	local myPos = body.Position
+
+	for _, model in ipairs(workspace:GetChildren()) do
+		if model:IsA("Model") and isValidTarget(model) then
+			local targetRoot = model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Torso") or model:FindFirstChild("Base")
+			local dist = getDistance(myPos, targetRoot.Position)
+			if dist < nearestDistance then
+				nearestDistance, nearestTarget = dist, model
+			end
+		end
+	end
+
+	for _, player in ipairs(Players:GetPlayers()) do
+		if player.Character and isValidTarget(player.Character) then
+			local targetRoot = player.Character:FindFirstChild("HumanoidRootPart")
+			local dist = getDistance(myPos, targetRoot.Position)
+			if dist < nearestDistance then
+				nearestDistance, nearestTarget = dist, player.Character
+			end
+		end
+	end
+
+	return nearestTarget
+end
+
+local function createPath(targetPos)
+	local path = PathfindingService:CreatePath({
+		AgentRadius = 2,
+		AgentHeight = 5,
+		AgentCanJump = true,
+		WaypointSpacing = 4,
+	})
+	local success, _ = pcall(function()
+		path:ComputeAsync(body.Position, targetPos)
+	end)
+	return success and path.Status == Enum.PathStatus.Success and path or nil
+end
+
+local function moveToPosition(targetPos)
+	if getDistance(body.Position, targetPos) < 15 then
+		humanoid:MoveTo(targetPos)
+		return
+	end
+	local path = createPath(targetPos)
+	if path then
+		for _, waypoint in ipairs(path:GetWaypoints()) do
+			if not isAlive or currentState == "Attack" then break end
+			if waypoint.Action == Enum.PathWaypointAction.Jump then humanoid.Jump = true end
+			humanoid:MoveTo(waypoint.Position)
+			local arrived = false
+			for _ = 0, 2, 0.1 do
+				task.wait(0.1)
+				if getDistance(body.Position, waypoint.Position) < 5 then
+					arrived = true
+					break
+				end
+				if not isAlive then break end
+			end
+			if not arrived then continue end
+		end
+	else
+		humanoid:MoveTo(targetPos)
+		task.wait(1)
+	end
+end
+
+local function performAttack(target)
+	if tick() - lastAttackTime < CONFIG.ATTACK_COOLDOWN then return end
+	lastAttackTime = tick()
+
+	local targetRoot = target:FindFirstChild("HumanoidRootPart") or target:FindFirstChild("Torso") or target:FindFirstChild("Base")
+	if not targetRoot then return end
+
+	body.CFrame = CFrame.new(body.Position, targetRoot.Position)
+	if headWeld then
+		task.spawn(function()
+			headWeld.C0 = originalHeadC0 * CFrame.new(0, 0, -0.8)
+			task.wait(0.15)
+			headWeld.C0 = originalHeadC0
+		end)
+	end
+
+	DamageService:ApplyDamage(target, CONFIG.DAMAGE, chicken)
+end
+
+local function getRandomWanderPoint()
+	local angle = math.random() * math.pi * 2
+	local distance = math.random(8, CONFIG.IDLE_RADIUS)
+	return spawnPosition + Vector3.new(math.cos(angle)*distance, 0, math.sin(angle)*distance)
+end
+
+local function startIdleAnimation()
+	if idleAnimationRunning or not headWeld then return end
+	idleAnimationRunning = true
+	task.spawn(function()
+		while idleAnimationRunning and isAlive do
+			for i=1,10 do
+				headWeld.C0 = originalHeadC0:Lerp(originalHeadC0*CFrame.new(0, CONFIG.IDLE_BOB_HEIGHT, 0), i/10)
+				task.wait(CONFIG.IDLE_BOB_SPEED/20)
+			end
+			for i=1,10 do
+				headWeld.C0 = originalHeadC0:Lerp(originalHeadC0*CFrame.new(0, CONFIG.IDLE_BOB_HEIGHT, 0), 1-i/10)
+				task.wait(CONFIG.IDLE_BOB_SPEED/20)
+			end
+		end
+		if headWeld then headWeld.C0 = originalHeadC0 end
+	end)
+end
+
+local function stopIdleAnimation()
+	idleAnimationRunning = false
+end
+
+local function performDeath()
+	isAlive = false
+	setState("Dead")
+	stopIdleAnimation()
+	humanoid.WalkSpeed = 0
+
+	-- Fun dissolve effect
+	for i=1,15 do
+		local cube = Instance.new("Part")
+		cube.Size = Vector3.new(0.7,0.7,0.7)
+		cube.Color = Color3.new(1,1,1)
+		cube.Material = Enum.Material.SmoothPlastic
+		cube.CFrame = body.CFrame * CFrame.new(math.random(-2,2), math.random(-1,2), math.random(-2,2))
+		cube.CanCollide = true
+		cube.Parent = workspace
+		local vel = Instance.new("BodyVelocity")
+		vel.MaxForce = Vector3.new(4000,4000,4000)
+		vel.Velocity = Vector3.new(math.random(-30,30), math.random(20,50), math.random(-30,30))
+		vel.Parent = cube
+		game:GetService("Debris"):AddItem(cube, 4)
+	end
+
+	task.spawn(function()
+		for i=1,20 do
+			local scale = 1 - (i/20)
+			body.Size = Vector3.new(3,2.5,3)*scale
+			body.Transparency = i/20
+			task.wait(0.025)
+		end
+		task.wait(0.5)
+		chicken:Destroy()
+	end)
+end
+
+humanoid.Died:Connect(function()
+	if isAlive then performDeath() end
+end)
+
+-- MAIN LOOP
+task.wait(1)
+setState("Idle")
+startIdleAnimation()
+
+while isAlive and chicken.Parent and humanoid.Health > 0 do
+	local now = tick()
+
+	if now - lastTargetCheck > CONFIG.TARGET_CHECK_INTERVAL then
+		lastTargetCheck = now
+		local newTarget = findNearestTarget()
+		if newTarget and isValidTarget(newTarget) then
+			currentTarget = newTarget
+		end
+	end
+
+	if currentTarget and not isValidTarget(currentTarget) then
+		currentTarget = nil
+	end
+
+	if currentTarget then
+		local tRoot = currentTarget:FindFirstChild("HumanoidRootPart") or currentTarget:FindFirstChild("Torso") or currentTarget:FindFirstChild("Base")
+		if tRoot then
+			local distance = getDistance(body.Position, tRoot.Position)
+			if distance <= CONFIG.ATTACK_RANGE then
+				if currentState ~= "Attack" then
+					setState("Attack")
+					stopIdleAnimation()
+					isChasing = false
+				end
+				humanoid:MoveTo(body.Position)
+				performAttack(currentTarget)
+			elseif distance <= CONFIG.CHASE_RADIUS then
+				if currentState ~= "Chase" then
+					setState("Chase")
+					stopIdleAnimation()
+					isWandering = false
+				end
+				if now - lastPathUpdate > CONFIG.PATH_UPDATE_INTERVAL then
+					lastPathUpdate = now
+					isChasing = true
+					task.spawn(function()
+						while isChasing and isAlive and currentTarget do
+							local tRoot = currentTarget:FindFirstChild("HumanoidRootPart")
+							if not tRoot then break end
+							moveToPosition(tRoot.Position)
+							if getDistance(body.Position, tRoot.Position) <= CONFIG.ATTACK_RANGE then break end
+							task.wait(0.5)
+						end
+					end)
+				end
+			else
+				currentTarget = nil
+			end
+		else
+			currentTarget = nil
+		end
+	else
+		if currentState ~= "Idle" then
+			setState("Idle")
+			startIdleAnimation()
+			isChasing = false
+		end
+		if now - lastWanderTime > CONFIG.IDLE_WANDER_INTERVAL and not isWandering then
+			lastWanderTime = now
+			wanderTarget = getRandomWanderPoint()
+			isWandering = true
+			task.spawn(function()
+				moveToPosition(wanderTarget)
+				isWandering = false
+			end)
+		end
+	end
+
+	task.wait(0.1)
+end
+
+if humanoid.Health <= 0 and isAlive then
+	performDeath()
+end

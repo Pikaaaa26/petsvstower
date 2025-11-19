@@ -1,0 +1,16 @@
+I want a basic barn defender in Roblox Studio with the folllowing features:
+
+- pets have full AI, with roaming, idle, chasing, attack, stun and death patterns.
+- The place will have a hub and three places you can go: Arena, your barn and the tower. Arena is for pvp battles, Tower is for solo climbing and Barn is where you keep your pets in.
+- pets will have the basic 4 stats needed: HP DEF SPD WIS ATK. the other 4 are self explanatory, but WIS allows for faster skill casting.
+- pets can be obtained by pulling. The pulling happens on a summoning Platform somewhere in the Barn.
+- pets on idle have a chance of being able to dig up equips. Stats affect pickup rate and rarity.
+- Players need to decorate their barn to provide buffs for their pets.
+- Players can interact with their pets to level them up, sell them, or pet them
+
+
+I want you to:
+Draft a detailed plan for dummies that I will be following for this development. I will be starting with producing the models and the map needed for the basic stuff.
+
+From time to time I will ask for command scripts for the models. THese models should be of decent details and will contain all needed stuff.
+
