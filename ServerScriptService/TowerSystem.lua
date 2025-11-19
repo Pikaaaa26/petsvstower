@@ -581,6 +581,14 @@ function TowerSystem.SpawnPetsInTower(run)
 			-- Store in run.spawnedPets for tracking
 			-- Get stats from the controller (PetManager already calculated them)
 			local stats = aiController and aiController.stats or {}
+
+			-- Safeguard for missing stats, provide defaults to prevent AI errors
+			if not stats.HP then stats.HP = 100 end
+			if not stats.ATK then stats.ATK = 10 end
+			if not stats.DEF then stats.DEF = 10 end
+			if not stats.SPD then stats.SPD = 8 end
+			if not stats.WIS then stats.WIS = 5 end
+
 			table.insert(run.spawnedPets, {
 				model = petModel,
 				data = petData,
